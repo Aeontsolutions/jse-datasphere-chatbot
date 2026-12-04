@@ -916,6 +916,17 @@ async def refresh_cache_endpoint():
 # ==============================================================================
 
 
+async def _wait_for_disconnect(request: Request) -> None:
+    """Return once the caller closes the connection. The body must already be read.
+
+    `request.is_disconnected()` cannot be used here: it only peeks, and behind
+    our BaseHTTPMiddleware layers the peek is cancelled before it can see
+    anything, so it always answers False. This waits for the message instead.
+    """
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
 def _jsonable(value):
     """Best-effort conversion of a Pydantic model (or list of them) to plain
     dict/list for JSON caching. Passes plain dicts/None through unchanged."""
@@ -999,6 +1010,7 @@ async def chat_stream(
         )
         asyncio.create_task(interaction_logger.log(row))
 
+    disconnect_watch = None
     try:
         cached = await response_cache.get(cache_key) if cache_key and response_cache else None
         if cached is not None:
@@ -1036,6 +1048,7 @@ async def chat_stream(
             )
 
         agent = AgentV2()
+        disconnect_watch = asyncio.create_task(_wait_for_disconnect(http_request))
 
         with traced_observation(
             "chat_stream",
@@ -1082,7 +1095,9 @@ async def chat_stream(
             f"tools_executed={response.tools_executed}"
         )
 
-        if cache_key and response_cache and not response.needs_clarification:
+        error = result.get("error")  # set when the reply is a failure message
+
+        if cache_key and response_cache and not response.needs_clarification and not error:
             await response_cache.set(
                 cache_key,
                 {
@@ -1110,10 +1125,19 @@ async def chat_stream(
         answer_model = next((p.model for p in reversed(phases) if p.phase == "generation"), None)
         if answer_model is None and phases:
             answer_model = phases[-1].model
+        # The load balancer closes the connection when it stops waiting, and the
+        # answer then goes nowhere. This cannot see a cut-off further upstream
+        # (CloudFront), where the caller of this service is still waiting.
+        caller_gone = disconnect_watch.done() and disconnect_watch.exception() is None
+        if not error and caller_gone:
+            error = "caller_disconnected: answer was ready after the connection closed"
+            logger.warning(f"/chat/stream {error}")
+
         schedule_log(
             response=response.response,
             cache_hit=False,
-            success=True,
+            success=not error,
+            error_message=error,
             data_found=response.data_found,
             record_count=response.record_count,
             model=answer_model,
@@ -1144,3 +1168,7 @@ async def chat_stream(
             status_code=500,
             detail=f"Error processing chat stream: {str(e)}",
         )
+
+    finally:
+        if disconnect_watch is not None:
+            disconnect_watch.cancel()
