@@ -69,13 +69,13 @@ Request path: browser, CloudFront, datasphere web app (Django), chatbot load bal
 
 ## Action items
 
-All proposed. None started as of this draft.
+The first three are in review in the pull request that adds this document; none is deployed. The rest are proposed.
 
 | Action | Type | Owner | Due | Ticket | Status |
 |---|---|---|---|---|---|
-| Limit Gemini calls (10s routing, 75s answer), one retry | Prevent | TBD | TBD | | Proposed |
-| Return a plain failure message in `response`; do not cache it | Mitigate | TBD | TBD | | Proposed |
-| Log errors and caller disconnects as failures | Detect | TBD | TBD | | Proposed |
+| Limit Gemini calls (10s routing, 75s answer), one retry | Prevent | TBD | TBD | | In review |
+| Return a plain failure message in `response`; do not cache it | Mitigate | TBD | TBD | | In review |
+| Log errors and caller disconnects as failures | Detect | TBD | TBD | | In review |
 | Alert on slow or failed chat requests | Detect | TBD | TBD | | Proposed |
 | Raise chatbot load balancer limit from 120s to 240s and record it in code | Mitigate | TBD | TBD | | Proposed |
 | Check and raise CloudFront and datasphere load balancer timeouts | Mitigate | TBD | TBD | | Proposed |
