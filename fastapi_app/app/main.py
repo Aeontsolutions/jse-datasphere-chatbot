@@ -20,6 +20,7 @@ from app.models import (
     FinancialDataFilters,
     FinancialDataRecord,
 )
+from app.build_info import read_build_sha
 from app.charting import generate_chart
 from app.document_registry import build_document_index, presign_document
 from app.s3_client import init_s3_client
@@ -31,7 +32,7 @@ from app.gemini_client import (
 )
 from app.metadata_loader import load_metadata_from_s3
 from app.document_selector import auto_load_relevant_documents
-from app.financial_utils import FinancialDataManager
+from app.financial_utils import FinancialDataManager, reconcile_warnings_with_results
 from app.agent_v2 import AgentV2
 from app.config import get_config
 from app.response_cache import ResponseCache, build_response_cache
@@ -140,6 +141,10 @@ app = FastAPI(
     version="1.2.0",
     lifespan=lifespan,
 )
+
+# Read once at import -- the file is baked into the image and never changes
+# for the life of the process.
+BUILD_SHA = read_build_sha()
 
 # Add Request ID middleware (must be added before other middleware)
 app.add_middleware(RequestIDMiddleware)
@@ -260,6 +265,19 @@ async def metrics():
     return Response(content=get_metrics(), media_type=get_metrics_content_type())
 
 
+@app.get("/version")
+async def version():
+    """Commit and app version of the running build.
+
+    Deliberately dependency-free. `/health` probes S3, BigQuery, and Gemini
+    and returns 503 when any is unhealthy, so it cannot be relied on to report
+    provenance at the moment provenance matters most -- during a release. The
+    release pipeline reads this endpoint to prove dev is serving the tagged
+    commit before it will ship anything to prod.
+    """
+    return {"commit": BUILD_SHA, "version": app.version}
+
+
 @app.get("/health")
 async def health_check():
     """
@@ -277,6 +295,7 @@ async def health_check():
     try:
         health_status = {
             "status": "healthy",
+            "commit": BUILD_SHA,
             "timestamp": time.time(),
             "components": {},
         }
@@ -319,6 +338,9 @@ async def health_check():
             status_code=503,
             content={
                 "status": "unhealthy",
+                # Carried into the failure payload too: the degraded case is
+                # exactly when an operator needs to know which build this is.
+                "commit": BUILD_SHA,
                 "error": f"Health check failed: {str(e)}",
                 "timestamp": time.time(),
             },
@@ -682,10 +704,15 @@ async def fast_chat_v2(
             logger.info(f"filters type: {type(filters)}, filters: {filters}")
             availability = financial_manager.validate_data_availability(filters)
             # logger.info(f"availability type: {type(availability)}, availability: {availability}")
-            warnings = availability.get("warnings", [])
             suggestions = availability.get("suggestions", [])
             results = await asyncio.to_thread(financial_manager.query_data, filters)
             logger.info(f"results type: {type(results)}, results: {results}")
+            # validate_data_availability reads a metadata snapshot that can be
+            # stale relative to BigQuery (see its docstring, #101); drop any
+            # warning the live query result above just contradicted.
+            warnings = reconcile_warnings_with_results(
+                availability.get("warnings", []), availability.get("missing_keys", []), results
+            )
             ai_response = await financial_manager.format_response(
                 results,
                 request.query,
@@ -751,8 +778,11 @@ async def fast_chat_v2(
             model=request_costs[0].model if request_costs else None,
             input_tokens=sum(c.token_usage.input_tokens for c in request_costs),
             output_tokens=sum(c.token_usage.output_tokens for c in request_costs),
+            thinking_tokens=sum(c.token_usage.thinking_tokens for c in request_costs),
+            # The API-reported totals include thinking; input + output would not.
+            total_tokens=sum(c.token_usage.total_tokens for c in request_costs),
             cost_usd=sum(c.total_cost for c in request_costs),
-            phase_costs=[c.phase for c in request_costs],
+            phase_costs=[c.to_log_record() for c in request_costs],
             sources=sources,
         )
         return FinancialDataResponse(
@@ -1074,12 +1104,19 @@ async def chat_stream(
 
         cost_summary = response.cost_summary
         thinking_tokens = cost_summary.total_thinking_tokens if cost_summary else None
+        # The model that wrote the answer: the generation phase when there is
+        # one, otherwise the last phase to run (e.g. a refusal).
+        phases = cost_summary.phases if cost_summary else []
+        answer_model = next((p.model for p in reversed(phases) if p.phase == "generation"), None)
+        if answer_model is None and phases:
+            answer_model = phases[-1].model
         schedule_log(
             response=response.response,
             cache_hit=False,
             success=True,
             data_found=response.data_found,
             record_count=response.record_count,
+            model=answer_model,
             input_tokens=cost_summary.total_input_tokens if cost_summary else 0,
             output_tokens=cost_summary.total_output_tokens if cost_summary else 0,
             thinking_tokens=thinking_tokens,
@@ -1094,7 +1131,7 @@ async def chat_stream(
             ),
             finish_reason=result.get("finish_reason"),
             cost_usd=cost_summary.total_cost_usd if cost_summary else 0.0,
-            phase_costs=[p.phase for p in cost_summary.phases] if cost_summary else None,
+            phase_costs=[p.model_dump() for p in phases] if cost_summary else None,
             sources=response.sources,
         )
 

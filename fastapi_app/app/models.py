@@ -297,7 +297,14 @@ class AgentChatResponse(BaseModel):
 
     # === EXISTING FIELDS (from FinancialDataResponse for backward compatibility) ===
     response: str = Field(..., description="AI-generated response with source citations")
-    data_found: bool = Field(..., description="Whether any financial data was found")
+    data_found: bool = Field(
+        ...,
+        description=(
+            "Whether the answer is backed by retrieved data: financial records on "
+            "/fast_chat_v2, or web sources on /chat/stream. Not a measure of answer "
+            "length or confidence."
+        ),
+    )
     record_count: int = Field(..., description="Number of financial records found")
     filters_used: Optional[FinancialDataFilters] = Field(
         default=None, description="Filters that were applied to SQL query"
@@ -354,16 +361,33 @@ class PhaseCost(BaseModel):
     """Cost breakdown for a single agent phase."""
 
     phase: str = Field(..., description="Agent phase name (e.g., 'classification', 'synthesis')")
-    model: str = Field(..., description="Model used for this phase")
+    model: str = Field(..., description="Model REQUESTED for this phase")
+    model_version: Optional[str] = Field(
+        default=None,
+        description="Model that actually SERVED the call, from the response's model_version "
+        "(may differ from `model`: Google re-routes some names). None when not reported.",
+    )
     input_tokens: int = Field(default=0, description="Number of input tokens")
     output_tokens: int = Field(default=0, description="Number of output tokens")
     cached_tokens: int = Field(default=0, description="Number of cached tokens")
     thinking_tokens: int = Field(
         default=0, description="Reasoning tokens, billed as output and counted against the cap"
     )
+    grounding_queries: int = Field(
+        default=0, description="Google Search queries the model executed for grounding"
+    )
     input_cost_usd: float = Field(default=0.0, description="Cost for input tokens in USD")
-    output_cost_usd: float = Field(default=0.0, description="Cost for output tokens in USD")
+    output_cost_usd: float = Field(
+        default=0.0, description="Cost for output tokens in USD, thinking tokens included"
+    )
+    grounding_cost_usd: float = Field(
+        default=0.0, description="Cost for grounding queries in USD (0 unless a price is set)"
+    )
     total_cost_usd: float = Field(default=0.0, description="Total cost for this phase in USD")
+    latency_ms: float = Field(
+        default=0.0,
+        description="Wall-clock time the phase took in milliseconds (0 when not measured)",
+    )
 
 
 class CostSummary(BaseModel):
