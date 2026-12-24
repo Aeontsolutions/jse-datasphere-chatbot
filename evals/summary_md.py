@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from evals.gate_stats import fails_at_baseline_scale
+
 # Exactly the dimensions scripts/check_eval_gate.py gates on. _persona_stats
 # also emits tool_use_appropriateness, which the gate ignores.
 DIMENSIONS = (
@@ -86,14 +88,21 @@ def render_summary_markdown(
         lines.append(f"| {dim} | {_fmt(base)} | {_fmt(current)} | {_delta(current, base)} |")
 
     verdicts = stats.get("verdict_counts", {})
-    fail_now = verdicts.get("fail", 0)
+    # Same count and scale as the gate, so the approver's row cannot disagree
+    # with the gate's verdict. Older summaries carry only the judge's counts.
+    gate_counts = stats.get("computed_verdict_counts") or verdicts
+    judged = stats.get("judged_count") or 0
+    fail_now = fails_at_baseline_scale(
+        gate_counts.get("fail", 0), cur_n=judged, baseline=baseline or {}
+    )
     fail_base = (baseline or {}).get("fail_verdicts")
     fail_base_cell = "n/a" if fail_base is None else str(fail_base)
-    fail_delta = "n/a" if fail_base is None else f"{fail_now - fail_base:+d}"
+    fail_delta = "n/a" if fail_base is None else f"{fail_now - fail_base:+.1f}"
     lines += [
-        f"| fail verdicts | {fail_base_cell} | {fail_now} | {fail_delta} |",
+        f"| fail verdicts (scaled to baseline size) | {fail_base_cell} | {fail_now:.1f} "
+        f"| {fail_delta} |",
         "",
-        f"Verdicts: **{verdicts.get('pass', 0)} pass**, "
+        f"Judge verdicts: **{verdicts.get('pass', 0)} pass**, "
         f"{verdicts.get('partial', 0)} partial, {verdicts.get('fail', 0)} fail.",
         "",
         "## Verify it yourself",

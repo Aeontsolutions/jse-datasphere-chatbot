@@ -115,6 +115,22 @@ def pool_runs(summaries: list[dict[str, Any]], *, category: str) -> dict[str, An
     }
 
 
+def fails_at_baseline_scale(fails: int, *, cur_n: int, baseline: dict[str, Any]) -> float:
+    """Scale a run's fail count to the size of one baseline run (issue #89).
+
+    The baseline's `fail_verdicts` is an average per pooled run, while a
+    release runs three replicates and so has about three times the
+    conversations -- and three times the fails at unchanged quality. A run of
+    the baseline's own size is returned unchanged. So is any run when the
+    baseline is too old to record its size.
+    """
+    base_n = baseline.get("n")
+    runs = len(baseline.get("source_run_ids") or [])
+    if not base_n or not runs or cur_n <= 0:
+        return float(fails)
+    return fails * (base_n / runs) / cur_n
+
+
 def combined_standard_error(*, cur_std: float, cur_n: int, base_std: float, base_n: int) -> float:
     """Standard error of the difference between two independent means."""
     if cur_n <= 0 or base_n <= 0:
