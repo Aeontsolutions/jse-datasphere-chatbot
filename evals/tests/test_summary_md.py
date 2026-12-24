@@ -67,6 +67,16 @@ def test_fail_verdict_delta_against_baseline():
     assert "-3" in out  # 7 fail verdicts vs baseline 10
 
 
+def test_fail_row_matches_the_gate_for_a_multi_replicate_release():
+    """Same count (computed) and same scale (one baseline run) as the gate."""
+    baseline = {**BASELINE, "source_run_ids": ["a", "b", "c"], "n": 75, "fail_verdicts": 3}
+    out = _render(
+        _summary(judged_count=75, computed_verdict_counts={"pass": 60, "partial": 6, "fail": 9}),
+        baseline,
+    )
+    assert "| 3 | 3.0 | +0.0 |" in out
+
+
 def test_missing_baseline_is_stated_not_crashed():
     out = render_summary_markdown(
         _summary(),

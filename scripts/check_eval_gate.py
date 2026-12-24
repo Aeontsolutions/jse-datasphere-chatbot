@@ -44,6 +44,7 @@ use_local_evals()
 from evals.gate_stats import (  # noqa: E402  -- must follow use_local_evals()
     DIMENSIONS,
     combined_standard_error,
+    fails_at_baseline_scale,
     pool_runs,
     regression_threshold,
 )
@@ -148,7 +149,8 @@ def main() -> int:
         "--max-fail-increase",
         type=int,
         default=2,
-        help="Max allowed increase in 'fail' verdicts vs baseline before failing (default: 2). Relative, "
+        help="Max allowed increase in 'fail' verdicts vs baseline before failing (default: 2), "
+        "after scaling this run's count to the size of one baseline run. Relative, "
         "not absolute -- many 'fail' verdicts reflect known data-coverage gaps (personas asking for years "
         "or fields the DB doesn't have), not app bugs, so an absolute cap of 0 would fail every run.",
     )
@@ -273,10 +275,12 @@ def main() -> int:
 
     fail_verdicts = computed_counts.get("fail", 0)
     baseline_fail_verdicts = baseline.get("fail_verdicts", 0)
-    fail_increase = fail_verdicts - baseline_fail_verdicts
+    scaled_fails = fails_at_baseline_scale(fail_verdicts, cur_n=cur_n, baseline=baseline)
+    fail_increase = scaled_fails - baseline_fail_verdicts
     print(
         f"  fail_verdicts      baseline={baseline_fail_verdicts} current={fail_verdicts} "
-        f"increase={fail_increase:+d}  [computed verdict]"
+        f"of {cur_n} (scaled to baseline size: {scaled_fails:.1f}) "
+        f"increase={fail_increase:+.1f}  [computed verdict]"
     )
     print(
         f"  (judge holistic fail count for reference: {judge_fail}; "
@@ -284,7 +288,8 @@ def main() -> int:
     )
     if fail_increase > args.max_fail_increase:
         failures.append(
-            f"fail_verdicts rose by {fail_increase} (baseline {baseline_fail_verdicts} -> {fail_verdicts}, "
+            f"fail_verdicts rose by {fail_increase:.1f} (baseline {baseline_fail_verdicts} -> {scaled_fails:.1f} "
+            f"at baseline size, {fail_verdicts} of {cur_n} in this run, "
             f"max allowed increase {args.max_fail_increase})"
         )
 

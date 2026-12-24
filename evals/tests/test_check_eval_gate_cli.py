@@ -339,3 +339,39 @@ def test_gate_refuses_a_summary_without_computed_counts(run_gate):
     result = run_gate(summary)
     assert result.returncode == 1
     assert "no computed_verdict_counts" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Fail count is compared at the size of one baseline run (issue #89)
+# ---------------------------------------------------------------------------
+
+
+def _release_summary(*, judged: int, computed_fails: int) -> dict:
+    s = _summary(judge_failed=0, conversation_count=judged)
+    s["by_category"]["positive"].update(
+        count=judged,
+        judged_count=judged,
+        computed_verdict_counts={
+            "pass": judged - computed_fails,
+            "partial": 0,
+            "fail": computed_fails,
+        },
+    )
+    return s
+
+
+# 63 conversations over 3 pooled runs, averaging 8 fails per 21-conversation run.
+@pytest.mark.parametrize(
+    "judged, fails, passes",
+    [
+        (63, 24, True),  # three replicates at the baseline's own fail rate
+        (63, 30, True),  # exactly 2 more per run: at the limit
+        (63, 31, False),  # beyond the limit
+        (21, 10, True),  # one replicate behaves as it always did
+        (21, 11, False),
+    ],
+)
+def test_fail_limit_does_not_depend_on_replicates(run_gate_variance, judged, fails, passes):
+    result = run_gate_variance(_release_summary(judged=judged, computed_fails=fails))
+    assert (result.returncode == 0) is passes, result.stdout + result.stderr
+    assert ("fail_verdicts rose" in result.stdout) is not passes
