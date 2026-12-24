@@ -249,6 +249,20 @@ def resolve_synthesis_model() -> str:
 
 SYNTHESIS_MODEL = resolve_synthesis_model()
 
+# Time limits on the Gemini calls. The SDK sets none, and on 2026-12-03 a
+# generation call ran for 338s and a one-word routing call for 70s. Worst case
+# (router, then ticker lookup, then two generation attempts) is about 180s, so
+# every caller waiting on this service, the load balancer included, needs a
+# timeout above that.
+ROUTER_TIMEOUT_S = 10.0  # also bounds the refusal reply; normal is ~2s
+GENERATION_TIMEOUT_S = 75.0  # per attempt; p90 is ~38s
+GENERATION_ATTEMPTS = 2  # retried on timeout only
+SYMBOL_EXTRACTION_TIMEOUT_S = 20.0  # grounding is skipped if it runs longer
+
+GENERATION_FAILED_MESSAGE = (
+    "Sorry, I couldn't get an answer just now. Please try asking your question again."
+)
+
 # Phase-A step 1 — ROUTE: a plain-text 2-way classifier (no tools, no grounding).
 # Every query answers via the synthesis model + Google Search grounding; the router's
 # only job is to catch out-of-scope/unsafe requests cheaply before they reach Pro.
@@ -455,6 +469,22 @@ class AgentV2:
     # --------------------------------------------------------------------------
     # Helper Methods
     # --------------------------------------------------------------------------
+
+    async def _generate(
+        self, phase: str, timeout_s: float, attempts: int = 1, **request: Any
+    ) -> Any:
+        """generate_content with a time limit per attempt, retried on timeout only."""
+        for attempt in range(1, attempts + 1):
+            try:
+                return await asyncio.wait_for(
+                    self.client.aio.models.generate_content(**request), timeout_s
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    f"gemini_call_timeout phase={phase} attempt={attempt}/{attempts} "
+                    f"timeout_s={timeout_s:g}"
+                )
+        raise TimeoutError(f"{phase} call timed out after {attempts} x {timeout_s:g}s")
 
     def _build_contents(
         self, messages: Optional[List[Dict[str, str]]], new_message: str
@@ -707,7 +737,9 @@ class AgentV2:
             # loop directly, without occupying a thread-pool worker
             # (see docs/adr/0003-native-async-gemini-client.md).
             call_start = time.perf_counter()
-            route = await self.client.aio.models.generate_content(
+            route = await self._generate(
+                "routing",
+                ROUTER_TIMEOUT_S,
                 model=ROUTER_MODEL,
                 contents=contents,
                 config=types.GenerateContentConfig(
@@ -734,27 +766,36 @@ class AgentV2:
                 return None
 
             # --- REFUSE: Flash answers directly, no Pro call needed ---
-            call_start = time.perf_counter()
-            refusal = await self.client.aio.models.generate_content(
-                model=ROUTER_MODEL,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=REFUSAL_FLASH_PROMPT,
-                    temperature=0.1,
-                    max_output_tokens=REFUSAL_MAX_OUTPUT_TOKENS,
-                    thinking_config=NO_THINKING,
-                    tools=None,
-                ),
-            )
-            self._track_cost(
-                refusal,
-                "refusal",
-                model=ROUTER_MODEL,
-                latency_ms=(time.perf_counter() - call_start) * 1000,
-            )
-            self._finish_reason = extract_finish_reason(refusal)
+            # The request is already declined, so a failure here uses the stock
+            # refusal below instead of falling through to the answering path.
+            response_text = ""
+            try:
+                call_start = time.perf_counter()
+                refusal = await self._generate(
+                    "refusal",
+                    ROUTER_TIMEOUT_S,
+                    model=ROUTER_MODEL,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=REFUSAL_FLASH_PROMPT,
+                        temperature=0.1,
+                        max_output_tokens=REFUSAL_MAX_OUTPUT_TOKENS,
+                        thinking_config=NO_THINKING,
+                        tools=None,
+                    ),
+                )
+                self._track_cost(
+                    refusal,
+                    "refusal",
+                    model=ROUTER_MODEL,
+                    latency_ms=(time.perf_counter() - call_start) * 1000,
+                )
+                self._finish_reason = extract_finish_reason(refusal)
+                response_text = (refusal.text or "").strip()
+            except Exception as e:
+                logger.error(f"AgentV2 refusal call failed: {e}", exc_info=True)
 
-            response_text = (refusal.text or "").strip() or (
+            response_text = response_text or (
                 "I can only assist with JSE and Jamaican financial topics. "
                 "Please consult a licensed advisor for other markets."
             )
@@ -898,7 +939,16 @@ class AgentV2:
 
             grounding_note = None
             if symbol_task is not None:
-                extracted_symbols = await symbol_task
+                try:
+                    extracted_symbols = await asyncio.wait_for(
+                        symbol_task, SYMBOL_EXTRACTION_TIMEOUT_S
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        f"gemini_call_timeout phase=symbol_extraction "
+                        f"timeout_s={SYMBOL_EXTRACTION_TIMEOUT_S:g}; answering without grounding"
+                    )
+                    extracted_symbols = []
                 grounding_note = self._build_grounding_note(extracted_symbols, financial_manager)
             if grounding_note:
                 last = contents[-1]
@@ -915,7 +965,10 @@ class AgentV2:
             # (see docs/adr/0003-native-async-gemini-client.md).
             _cache = _SYSTEM_PROMPT_CACHE if enable_web_search else _SYSTEM_PROMPT_NO_SEARCH_CACHE
             call_start = time.perf_counter()
-            response = await self.client.aio.models.generate_content(
+            response = await self._generate(
+                "generation",
+                GENERATION_TIMEOUT_S,
+                attempts=GENERATION_ATTEMPTS,
                 model=self.model_name,
                 contents=contents,
                 config=self._make_config(
@@ -988,7 +1041,7 @@ class AgentV2:
             logger.error(f"AgentV2 run failed: {e}", exc_info=True)
 
             # Build error response
-            error_message = f"I encountered an error: {str(e)}"
+            error_message = GENERATION_FAILED_MESSAGE
 
             updated_history = list(conversation_history) if conversation_history else []
             updated_history.append({"role": "user", "content": query})
@@ -1008,7 +1061,10 @@ class AgentV2:
                 "web_search_results": None,
                 "suggestions": None,
                 "conversation_history": updated_history[-20:],
-                "warnings": [f"Error: {str(e)}"],
+                "warnings": None,
+                # Not part of the API response: tells the endpoint to log a
+                # failure and to keep this reply out of the cache.
+                "error": f"{type(e).__name__}: {e}",
                 "finish_reason": self._finish_reason,
                 "cost_summary": self._build_cost_summary(),
             }
