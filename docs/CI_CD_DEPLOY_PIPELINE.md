@@ -242,7 +242,10 @@ Pushing the tag starts `release-prod.yml`. Watch for:
    describe a different build, so the report is void. Re-run the workflow once
    dev is serving the tagged commit again.
 3. **deploy-prod** — waits for your approval, then deploys and verifies prod's
-   `/version` matches the tag.
+   `/version` matches the tag. The image is tagged
+   `prod-<short sha>`, which protects it from the ECR cleanup rules. A deploy
+   run by hand must pass `--tag prod-<short sha>` too; an image tagged only
+   `latest` caused the 2026-09-23 outage.
 
 **Only one release can be in flight, and only one more can be queued behind
 it.** `release-prod.yml` serialises on a single concurrency group
