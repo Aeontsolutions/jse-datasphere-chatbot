@@ -258,7 +258,12 @@ jobs:
 
       - name: copilot svc deploy --env prod
         working-directory: fastapi_app
-        run: copilot svc deploy --name "${{ env.COPILOT_SVC }}" --env prod
+        # The tag is required. ECS pins the image by digest, but ECR lifecycle
+        # rules act on tags: an image tagged only `latest` loses that tag at the
+        # next dev deploy, expires a day later, and the next prod task restart
+        # cannot pull it (the 2026-09-23 outage). The live policy keeps the
+        # newest five `prod-*` images.
+        run: copilot svc deploy --name "${{ env.COPILOT_SVC }}" --env prod --tag "prod-${COMMIT_SHA::7}"
 
       - name: Verify prod is serving the tagged commit
         run: |
@@ -289,7 +294,7 @@ jobs:
             exit 1
           fi
           if [ "$PROD_SHA" != "$COMMIT_SHA" ]; then
-            echo "::error::prod is serving $PROD_SHA, expected $COMMIT_SHA -- the deploy reported success but the rollout did not take. Re-run 'copilot svc deploy --name ${{ env.COPILOT_SVC }} --env prod', or restore the previous release by rolling the ECS service back to its previous task definition ('aws ecs update-service --task-definition <family>:<previous-revision>'; see docs/CI_CD_DEPLOY_PIPELINE.md, 'Rollback'). There is no 'copilot svc rollback' command. Do not tag an older commit -- verify-tag rejects it; the durable fix is a revert PR on main, then a new tag."
+            echo "::error::prod is serving $PROD_SHA, expected $COMMIT_SHA -- the deploy reported success but the rollout did not take. Re-run 'copilot svc deploy --name ${{ env.COPILOT_SVC }} --env prod --tag prod-${COMMIT_SHA::7}', or restore the previous release by rolling the ECS service back to its previous task definition ('aws ecs update-service --task-definition <family>:<previous-revision>'; see docs/CI_CD_DEPLOY_PIPELINE.md, 'Rollback'). There is no 'copilot svc rollback' command. Do not tag an older commit -- verify-tag rejects it; the durable fix is a revert PR on main, then a new tag."
             exit 1
           fi
           echo "prod is serving $COMMIT_SHA (${{ github.ref_name }})"
