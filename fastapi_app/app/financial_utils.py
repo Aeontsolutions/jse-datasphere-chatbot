@@ -237,12 +237,30 @@ class FinancialDataManager:
             logger.error(f"❌ Failed to initialize DSPy: {e}")
             self.use_dspy = False
 
+    @property
+    def _readable_rows(self) -> str:
+        """FROM-clause subquery holding only rows this service can answer from.
+
+        The document pipeline (jse-doc-workflows) shares this table. Rows it has
+        written with a figure in `value` but no `item` have an unverified unit
+        scale, so they are not readable here: they would show as "N/A". It also
+        writes quarterly rows, which have the same Company/Year/standard_item as
+        the annual row, and FinancialDataRecord cannot tell them apart. Every
+        reader, metadata included, goes through this one filter so that the
+        list of available years never promises a year that has no figures.
+        """
+        return (
+            f"(SELECT * FROM `{self.project_id}.{self.dataset}.{self.table}` "
+            "WHERE item IS NOT NULL "
+            "AND (period_quarter IS NULL OR period_quarter = 'FY'))"
+        )
+
     def load_metadata_from_bigquery(self):
         """Load metadata (companies, symbols, years, standard_items, associations) from BigQuery."""
         try:
             # Companies
             companies_query = f"""
-                SELECT DISTINCT Company FROM `{self.project_id}.{self.dataset}.{self.table}`
+                SELECT DISTINCT Company FROM {self._readable_rows}
             """
             companies = [
                 get_row_attr(row, "Company")
@@ -252,7 +270,7 @@ class FinancialDataManager:
 
             # Symbols
             symbols_query = f"""
-                SELECT DISTINCT Symbol FROM `{self.project_id}.{self.dataset}.{self.table}`
+                SELECT DISTINCT Symbol FROM {self._readable_rows}
             """
             symbols = [
                 get_row_attr(row, "Symbol") for row in self.bq_client.query(symbols_query).result()
@@ -261,7 +279,7 @@ class FinancialDataManager:
 
             # Years
             years_query = f"""
-                SELECT DISTINCT CAST(Year AS STRING) as Year FROM `{self.project_id}.{self.dataset}.{self.table}`
+                SELECT DISTINCT CAST(Year AS STRING) as Year FROM {self._readable_rows}
             """
             years = [
                 get_row_attr(row, "Year") for row in self.bq_client.query(years_query).result()
@@ -270,7 +288,7 @@ class FinancialDataManager:
 
             # Standard Items
             items_query = f"""
-                SELECT DISTINCT standard_item FROM `{self.project_id}.{self.dataset}.{self.table}`
+                SELECT DISTINCT standard_item FROM {self._readable_rows}
             """
             standard_items = [
                 get_row_attr(row, "standard_item")
@@ -280,7 +298,7 @@ class FinancialDataManager:
             # Associations
             # company_to_symbol
             c2s_query = f"""
-                SELECT Company, ARRAY_AGG(DISTINCT Symbol IGNORE NULLS) as symbols FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY Company
+                SELECT Company, ARRAY_AGG(DISTINCT Symbol IGNORE NULLS) as symbols FROM {self._readable_rows} GROUP BY Company
             """
             company_to_symbol = {
                 get_row_attr(row, "Company"): get_row_attr(row, "symbols")
@@ -288,7 +306,7 @@ class FinancialDataManager:
             }
             # symbol_to_company
             s2c_query = f"""
-                SELECT Symbol, ARRAY_AGG(DISTINCT Company IGNORE NULLS) as companies FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY Symbol
+                SELECT Symbol, ARRAY_AGG(DISTINCT Company IGNORE NULLS) as companies FROM {self._readable_rows} GROUP BY Symbol
             """
             symbol_to_company = {
                 get_row_attr(row, "Symbol"): get_row_attr(row, "companies")
@@ -296,7 +314,7 @@ class FinancialDataManager:
             }
             # company_to_years
             c2y_query = f"""
-                SELECT Company, ARRAY_AGG(DISTINCT CAST(Year AS STRING) IGNORE NULLS) as years FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY Company
+                SELECT Company, ARRAY_AGG(DISTINCT CAST(Year AS STRING) IGNORE NULLS) as years FROM {self._readable_rows} GROUP BY Company
             """
             company_to_years = {
                 get_row_attr(row, "Company"): get_row_attr(row, "years")
@@ -304,7 +322,7 @@ class FinancialDataManager:
             }
             # company_to_items
             c2i_query = f"""
-                SELECT Company, ARRAY_AGG(DISTINCT standard_item IGNORE NULLS) as items FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY Company
+                SELECT Company, ARRAY_AGG(DISTINCT standard_item IGNORE NULLS) as items FROM {self._readable_rows} GROUP BY Company
             """
             company_to_items = {
                 get_row_attr(row, "Company"): get_row_attr(row, "items")
@@ -312,7 +330,7 @@ class FinancialDataManager:
             }
             # year_to_companies
             y2c_query = f"""
-                SELECT CAST(Year AS STRING) as Year, ARRAY_AGG(DISTINCT Company IGNORE NULLS) as companies FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY Year
+                SELECT CAST(Year AS STRING) as Year, ARRAY_AGG(DISTINCT Company IGNORE NULLS) as companies FROM {self._readable_rows} GROUP BY Year
             """
             year_to_companies = {
                 get_row_attr(row, "Year"): get_row_attr(row, "companies")
@@ -320,7 +338,7 @@ class FinancialDataManager:
             }
             # item_to_companies
             i2c_query = f"""
-                SELECT standard_item, ARRAY_AGG(DISTINCT Company IGNORE NULLS) as companies FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY standard_item
+                SELECT standard_item, ARRAY_AGG(DISTINCT Company IGNORE NULLS) as companies FROM {self._readable_rows} GROUP BY standard_item
             """
             item_to_companies = {
                 get_row_attr(row, "standard_item"): get_row_attr(row, "companies")
@@ -328,7 +346,7 @@ class FinancialDataManager:
             }
             # company_year_to_items
             cy2i_query = f"""
-                SELECT Company, CAST(Year AS STRING) as Year, ARRAY_AGG(DISTINCT standard_item IGNORE NULLS) as items FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY Company, Year
+                SELECT Company, CAST(Year AS STRING) as Year, ARRAY_AGG(DISTINCT standard_item IGNORE NULLS) as items FROM {self._readable_rows} GROUP BY Company, Year
             """
             company_year_to_items = {}
             for row in self.bq_client.query(cy2i_query).result():
@@ -338,7 +356,7 @@ class FinancialDataManager:
                 company_year_to_items.setdefault(company, {})[year] = items
             # symbol_year_to_items
             sy2i_query = f"""
-                SELECT Symbol, CAST(Year AS STRING) as Year, ARRAY_AGG(DISTINCT standard_item IGNORE NULLS) as items FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY Symbol, Year
+                SELECT Symbol, CAST(Year AS STRING) as Year, ARRAY_AGG(DISTINCT standard_item IGNORE NULLS) as items FROM {self._readable_rows} GROUP BY Symbol, Year
             """
             symbol_year_to_items = {}
             for row in self.bq_client.query(sy2i_query).result():
@@ -348,7 +366,7 @@ class FinancialDataManager:
                 symbol_year_to_items.setdefault(symbol, {})[year] = items
             # year_to_items
             y2i_query = f"""
-                SELECT CAST(Year AS STRING) as Year, ARRAY_AGG(DISTINCT standard_item IGNORE NULLS) as items FROM `{self.project_id}.{self.dataset}.{self.table}` GROUP BY Year
+                SELECT CAST(Year AS STRING) as Year, ARRAY_AGG(DISTINCT standard_item IGNORE NULLS) as items FROM {self._readable_rows} GROUP BY Year
             """
             year_to_items = {
                 get_row_attr(row, "Year"): get_row_attr(row, "items")
@@ -960,7 +978,7 @@ Return ONLY the JSON object, no markdown formatting, no code blocks, no addition
             return []
 
         start_time = time.time()
-        query = f"SELECT Company, Symbol, CAST(Year AS STRING) as Year, standard_item, item, unit_multiplier, item_type, item_name FROM `{self.project_id}.{self.dataset}.{self.table}` WHERE 1=1"
+        query = f"SELECT Company, Symbol, CAST(Year AS STRING) as Year, standard_item, item, unit_multiplier, item_type, item_name FROM {self._readable_rows} WHERE 1=1"
         params = []
         if filters.companies:
             query += " AND Company IN UNNEST(@companies)"
@@ -1384,9 +1402,9 @@ Return ONLY the JSON object, no markdown formatting, no code blocks, no addition
                     msg += " For more comprehensive data you might want to try Deep Research."
                 return msg
             if should_recommend_deep_research:
-                return "No data found matching your query criteria. For more comprehensive financial information and detailed analysis, you might want to try Deep Research, our comprehensive research tool, which may have access to more granular financial data."
+                return "Our database has no data that matches your query. This does not mean that the company has not reported it. For more comprehensive financial information and detailed analysis, you might want to try Deep Research, our comprehensive research tool, which may have access to more granular financial data."
             else:
-                return "No data found matching your query criteria."
+                return "Our database has no data that matches your query. This does not mean that the company has not reported it."
 
         if not self.model:
             # Fallback to basic formatting
@@ -1437,6 +1455,8 @@ Do NOT provide any analysis, data, or commentary regarding share prices, dividen
             {"6. IMPORTANT: Include a recommendation to try 'Deep Research, our comprehensive research tool' for more detailed financial information, as the current data may be limited for this type of query." if should_recommend_deep_research else ""}
 
             {followup_constraint}
+            If a requested figure is missing or "N/A", say only that our database does not have it. Do NOT say or imply that the company has not reported or published it.
+            All figures are for the full financial year, not for a quarter. If the user asked for a quarter, say so.
             Do NOT suggest creating charts, performing calculations, generating reports, or any other actions.
 
             Keep the response concise but informative. Be conversational and natural.

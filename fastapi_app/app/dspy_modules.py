@@ -156,6 +156,10 @@ def _create_signatures():
 
         IMPORTANT: Only suggest follow-up questions about querying financial data.
         Do NOT suggest creating charts, calculations, reports, or other actions.
+        If a requested figure is missing or "N/A", say only that our database does
+        not have it. Do NOT say or imply that the company has not reported it.
+        All figures are for the full financial year. If the user asked for a
+        quarter, say so.
         """
 
         query: str = dspy.InputField(desc="Original user query")
