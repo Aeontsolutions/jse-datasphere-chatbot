@@ -127,7 +127,7 @@ environments:
     cpu: 1024              # More CPU for production load
     memory: 2048           # More memory for production
     deployment:
-      rolling: 'recreate'  # Zero-downtime deployments
+      rolling: 'default'   # Start new tasks before old ones stop ('recreate' causes an outage)
     http:
       deregistration_delay: 120s  # Keep routing traffic for 2 min during shutdown
       stickiness: true     # CRITICAL: Must re-declare stickiness when overriding http

@@ -245,7 +245,10 @@ Pushing the tag starts `release-prod.yml`. Watch for:
    `/version` matches the tag. The image is tagged
    `prod-<short sha>`, which protects it from the ECR cleanup rules. A deploy
    run by hand must pass `--tag prod-<short sha>` too; an image tagged only
-   `latest` caused the 2026-09-23 outage.
+   `latest` caused the 2026-09-23 outage. The job also sets
+   `environments.prod.deployment.rolling` to `default`, so the new task starts
+   before the old one stops. Set the same value in your local manifest before a
+   deploy by hand: `recreate` stops prod for about 5 minutes.
 
 **Only one release can be in flight, and only one more can be queued behind
 it.** `release-prod.yml` serialises on a single concurrency group

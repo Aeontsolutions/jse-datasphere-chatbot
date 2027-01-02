@@ -253,6 +253,17 @@ jobs:
           ${{ secrets.COPILOT_PROD_ENV_MANIFEST }}
           COPILOT_PROD_ENV_MANIFEST_EOF
 
+      # Prod runs one task. With `rolling: recreate` ECS stops it before it
+      # starts the new one, so every deploy or ECS-initiated task replacement
+      # took prod down for about 5 minutes. `default` starts the new task first
+      # (min healthy 100%, max 200%). Set here, not only in the manifest secret,
+      # so the value is reviewed in git and a stale secret cannot undo it.
+      - name: Start the new prod task before the old one stops
+        run: |
+          MANIFEST=fastapi_app/copilot/api/manifest.yml
+          yq -i '.environments.prod.deployment.rolling = "default"' "$MANIFEST"
+          echo "prod rolling strategy: $(yq '.environments.prod.deployment.rolling' "$MANIFEST")"
+
       - name: Stamp build commit
         run: echo "$COMMIT_SHA" > fastapi_app/app/BUILD_SHA
 

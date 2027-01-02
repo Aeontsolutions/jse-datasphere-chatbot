@@ -70,9 +70,10 @@ dev environment entirely would save about $45/month but means rebuilding it to t
 
 ## Risks
 
-- **Prod single point of failure.** One task means a task crash or deploy causes a short
-  outage until ECS replaces it. The `recreate` rolling deployment already has a brief gap
-  during deploys, so this is not a new kind of exposure. Revert by setting the count back
+- **Prod single point of failure.** One task means a task crash causes a short outage until
+  ECS replaces it. Deploys and ECS-initiated replacements also caused one (about 5 minutes)
+  while the service used `rolling: recreate`; `release-prod.yml` now sets `default`, which
+  starts the new task first. Revert by setting the count back
   to 2.
 - **Dev comes back on its own at the next deploy.** The CloudFormation stack owns the
   desired count, so a later `copilot svc deploy --env dev` should restore 1 task. Confirm
