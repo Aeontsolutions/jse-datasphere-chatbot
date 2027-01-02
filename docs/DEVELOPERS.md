@@ -648,7 +648,7 @@ environments:
     cpu: 1024
     memory: 2048
     deployment:
-      rolling: 'recreate'
+      rolling: 'default'
 ```
 
 ### CI/CD Pipeline
